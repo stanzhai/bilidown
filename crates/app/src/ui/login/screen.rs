@@ -150,7 +150,7 @@ impl LoginState {
                 .w(px(760.))
                 .overlay_closable(false)
                 .on_close(move |_, _, cx| {
-                    let _ = shell_for_close.update(cx, |shell, cx| shell.login.dialog_closed(cx));
+                    shell_for_close.update(cx, |shell, cx| shell.login.dialog_closed(cx));
                 })
                 .content({
                     let shell = shell.clone();
@@ -286,10 +286,7 @@ impl LoginState {
                 // JoinError (task panicked/cancelled) maps to the same
                 // keep-polling branch as a transport hiccup; the
                 // pre-call state clone stands in (nothing was mutated).
-                .map_or_else(
-                    |_: tokio::task::JoinError| (Err(String::new()), state_fallback),
-                    |(s, state)| (s, state),
-                );
+                .unwrap_or_else(|_: tokio::task::JoinError| (Err(String::new()), state_fallback));
                 // Poll verdict: stop-polling, stop-with-success (dialog
                 // close happens after the lease — finish_login re-enters
                 // the shell), or keep going.

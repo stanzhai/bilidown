@@ -140,25 +140,22 @@ fn pid_is_alive(pid: u32) -> bool {
     {
         // OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION; a stale
         // kernel PID may be reused, so also check it still exits as us.
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        let alive = (|| {
-            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-            if h.is_null() {
-                return false;
-            }
-            let mut code: u32 = 0;
-            if unsafe { GetExitCodeProcess(h, &mut code) } == 0 {
-                unsafe { CloseHandle(h) };
-                return false;
-            }
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        if unsafe { GetExitCodeProcess(h, &mut code) } == 0 {
             unsafe { CloseHandle(h) };
-            // STILL_ACTIVE is NTSTATUS (i32) 259; GetExitCodeProcess writes u32.
-            code as i32 == windows_sys::Win32::Foundation::STILL_ACTIVE
-        })();
-        alive
+            return false;
+        }
+        unsafe { CloseHandle(h) };
+        // STILL_ACTIVE is NTSTATUS (i32) 259; GetExitCodeProcess writes u32.
+        code as i32 == windows_sys::Win32::Foundation::STILL_ACTIVE
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -195,7 +192,6 @@ pub struct AppMutex(Option<windows_sys::Win32::Foundation::HANDLE>);
 #[cfg(target_os = "windows")]
 impl AppMutex {
     pub fn create() -> Self {
-        use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::System::Threading::CreateMutexW;
         let wide: Vec<u16> = APP_MUTEX_NAME
             .encode_utf16()
@@ -209,8 +205,8 @@ impl AppMutex {
     /// in this process closes.
     pub fn release(&mut self) {
         if let Some(h) = self.0.take() {
-            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-            unsafe { CloseHandle(h as HANDLE) };
+            use windows_sys::Win32::Foundation::CloseHandle;
+            unsafe { CloseHandle(h) };
         }
     }
 }
