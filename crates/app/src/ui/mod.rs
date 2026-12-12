@@ -157,10 +157,15 @@ impl Shell {
         // config.json Cookie section (auth stack's persistence point);
         // read before the auth client so the visitor + login sets are
         // seeded the moment it exists (ticket 34).
-        let auth_state = normalize_auth_state(
-            auth::AuthState::from_config_file(&auth::session::config_path(&cfg_dir))
-                .unwrap_or_default(),
-        );
+        let loaded_auth = auth::AuthState::from_config_file(&auth::session::config_path(&cfg_dir));
+        let had_auth = loaded_auth.is_some();
+        let auth_state = normalize_auth_state(loaded_auth.unwrap_or_default());
+        if had_auth {
+            if let Ok(val) = serde_json::to_value(&auth_state) {
+                let mut cfg_sync = (*cfg).clone();
+                cfg_sync.set_section("Cookie", val);
+            }
+        }
         let is_login = auth_state.is_login;
         let client = Arc::new(
             network::HttpClient::new(network::ClientOptions {
@@ -408,78 +413,146 @@ impl Shell {
         window.close_all_dialogs(cx);
         self.login.dialog_closed(cx);
         self.login.is_login = true;
-        self.refresh_uname(cx);
+        self.refresh_uname(Some(window.window_handle()), cx);
         cx.notify();
     }
 
-    /// Fetch `uname` from nav and persist it — the login footer's tooltip
-    /// data source. No-op while logged out; a failed fetch keeps the
-    /// persisted value.
-    pub fn refresh_uname(&mut self, cx: &mut Context<Self>) {
+    /// Persist `AuthState` through the shared `ConfigStore` so later
+    /// `cfg.save()` calls (window close, settings) keep the latest login
+    /// fields and `uname` instead of clobbering disk with the startup snapshot.
+    fn persist_auth_state(state: &auth::AuthState) {
+        if let Ok(mut cfg) = config::ConfigStore::open() {
+            if let Ok(val) = serde_json::to_value(state) {
+                cfg.set_section("Cookie", val);
+                let _ = cfg.save();
+                return;
+            }
+        }
+        let dir = config::ConfigStore::open()
+            .ok()
+            .and_then(|c| c.path().parent().map(|p| p.to_path_buf()))
+            .unwrap_or_default();
+        let _ = login::controller::persist(state, &dir);
+    }
+
+    /// Probe `x/web-interface/nav` for the current session: refresh `uname`
+    /// when still logged in, or clear local state and notify when the server
+    /// explicitly reports the session expired (`-101` / `isLogin: false`).
+    /// Offline or transient WAF errors keep the persisted state untouched.
+    pub fn refresh_uname(
+        &mut self,
+        window: Option<gpui_kit::gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.auth_state.is_login {
             return;
         }
+        let checked_sessdata = self.auth_state.sessdata.clone();
         cx.spawn(async move |shell, cx| {
             let Ok(client) = shell.read_with(cx, |shell, _| shell.auth_client.clone()) else {
                 return;
             };
-            let Ok(Ok(uname)) = crate::bootstrap::on_runtime(move || async move {
-                auth::login::fetch_uname(client.as_ref(), auth::wbi::NAV_API).await
+            let Ok(Ok(status)) = crate::bootstrap::on_runtime(move || async move {
+                auth::login::fetch_nav_status(client.as_ref(), auth::wbi::NAV_API).await
             })
             .await
             else {
-                return; // offline startup keeps the persisted uname
+                return; // offline or transient WAF error: keep persisted state
             };
-            shell
+            let expired = shell
                 .update(cx, |shell, cx| {
-                    if uname.is_empty() {
-                        return;
+                    if !shell.auth_state.is_login || shell.auth_state.sessdata != checked_sessdata {
+                        return false;
                     }
-                    shell.auth_state.uname = uname;
-                    let dir = config::ConfigStore::open()
-                        .ok()
-                        .and_then(|c| c.path().parent().map(|p| p.to_path_buf()))
-                        .unwrap_or_default();
-                    let _ = login::controller::persist(&shell.auth_state, &dir);
-                    cx.notify();
+                    match status {
+                        auth::login::NavStatus::LoggedIn { uname } => {
+                            if !uname.is_empty() && shell.auth_state.uname != uname {
+                                shell.auth_state.uname = uname;
+                                Self::persist_auth_state(&shell.auth_state);
+                                cx.notify();
+                            }
+                            false
+                        }
+                        auth::login::NavStatus::Expired => {
+                            shell.clear_local_login(cx);
+                            true
+                        }
+                    }
                 })
-                .ok();
+                .unwrap_or(false);
+            if expired {
+                if let Some(window) = window {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let lang = cx
+                            .read_global::<ShellI18n, _>(|i18n, _| i18n.lang)
+                            .resolve();
+                        let msg = services::i18n::catalog(lang)
+                            .tr(
+                                "ERROR_MESSAGES",
+                                "Your account login status has expired. Please log in again.",
+                            )
+                            .to_owned();
+                        window.push_notification(
+                            gpui_kit::component::notification::Notification::warning(msg),
+                            cx,
+                        );
+                    });
+                }
+            }
         })
         .detach();
     }
 
     /// Startup pass piped in `main.rs` right after `open_window`: with a
-    /// persisted session, refresh the uname so the footer shows the
-    /// account name instead of a stale "Log In".
-    pub fn boot(shell: &gpui_kit::Entity<Self>, cx: &mut gpui_kit::App) {
-        shell.update(cx, |shell, cx| shell.refresh_uname(cx));
+    /// persisted session, verify it against nav and refresh the uname.
+    pub fn boot(
+        shell: &gpui_kit::Entity<Self>,
+        window: gpui_kit::gpui::AnyWindowHandle,
+        cx: &mut gpui_kit::App,
+    ) {
+        shell.update(cx, |shell, cx| shell.refresh_uname(Some(window), cx));
     }
 
     /// Capture a login-updated auth state: keep the in-memory copy in
     /// sync and persist the `Cookie` section back to config.json.
     pub fn set_auth_state(&mut self, state: auth::AuthState, cx: &mut Context<Self>) {
         self.auth_state = state.clone();
-        let dir = config::ConfigStore::open()
-            .ok()
-            .and_then(|c| c.path().parent().map(|p| p.to_path_buf()))
-            .unwrap_or_default();
-        let _ = login::controller::persist(&state, &dir);
+        Self::persist_auth_state(&state);
         self.login.is_login = state.is_login;
         cx.notify();
     }
 
-    /// Logout (Python ProfileCard): confirm-dialog OK calls this. Runs the
-    /// logout API on the tokio runtime, then on the UI thread clears the
-    /// login cookies the jar still holds (the API only clears them
-    /// server-side), re-seeds visitor cookies, persists the anonymous
-    /// state and pushes a notification.
+    /// Force-clear local login state (in-memory, cookie jar, ConfigStore,
+    /// and `config.json`) while keeping anonymous visitor cookies intact.
+    pub fn clear_local_login(&mut self, cx: &mut Context<Self>) {
+        let mut state = self.auth_state.clone();
+        state.clear_login();
+        for name in auth::login::LOGIN_COOKIE_KEYS {
+            self.auth_client
+                .clear_cookie(name, auth::session::BILIBILI_DOMAIN, "/");
+            self.auth_client
+                .clear_cookie(name, "passport.bilibili.com", "/");
+        }
+        auth::seed_client_cookies(self.auth_client.as_ref(), &state);
+        self.set_auth_state(state, cx);
+    }
+
+    /// Logout (Python ProfileCard): confirm-dialog OK calls this. Attempts
+    /// server-side revocation on the tokio runtime, then ALWAYS force-clears
+    /// the local login state and cookies so an expired session or network
+    /// failure can never trap the user logged-in.
     pub fn logout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = cx
             .read_global::<ShellI18n, _>(|i18n, _| i18n.lang)
             .resolve();
         let cat = services::i18n::catalog(lang);
         let ok_msg = cat.tr("ProfileCard", "Successfully logged out").to_owned();
-        let err_msg = cat.tr("ERROR_MESSAGES", "Logout failed").to_owned();
+        let warn_tpl = cat
+            .tr(
+                "ProfileCard",
+                "Local login cleared (server logout failed: {error})",
+            )
+            .to_owned();
 
         let shell = cx.entity();
         window
@@ -495,44 +568,25 @@ impl Shell {
                 }) else {
                     return;
                 };
-                let post_client = client.clone();
-                let (result, state) = crate::bootstrap::on_runtime(move || async move {
+                let result = crate::bootstrap::on_runtime(move || async move {
                     let mut session =
                         login::controller::session_for(client.as_ref(), &mut state, &user_agent);
-                    // No CSRF token means no live session to revoke; skip
-                    // the doomed API call and just clear locally.
-                    if session.state.bili_jct.is_empty() {
-                        session.clear_login();
-                        (Ok(()), state)
-                    } else {
-                        let result = auth::login::logout(session.client, &mut session).await;
-                        (result, session.state.clone())
-                    }
+                    auth::login::logout(session.client, &mut session).await
                 })
                 .await
-                .unwrap_or((
-                    Err(AuthError::Io(std::io::Error::other("logout failed"))),
-                    Default::default(),
-                ));
+                .unwrap_or_else(|e| Err(AuthError::Io(std::io::Error::other(e.to_string()))));
                 let _ = cx.update(move |window, cx| {
                     shell.update(cx, |shell, cx| {
-                        // Either way the local session is gone: clear the
-                        // login cookies the jar still holds, re-seed the
-                        // visitor set, persist the anonymous state. A
-                        // failed server revoke (session already dead)
-                        // must not trap the user logged-in forever.
-                        for name in ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5"] {
-                            post_client.set_cookie(name, "", ".bilibili.com", "/");
-                        }
-                        auth::seed_client_cookies(post_client.as_ref(), &state);
-                        shell.set_auth_state(state, cx);
+                        shell.clear_local_login(cx);
                         let notification = match result {
                             Ok(()) => gpui_kit::component::notification::Notification::success(
                                 ok_msg.clone(),
                             ),
-                            Err(_) => gpui_kit::component::notification::Notification::error(
-                                err_msg.clone(),
-                            ),
+                            Err(e) => {
+                                let msg =
+                                    dialogs::format_tr(&warn_tpl, &[("error", &e.to_string())]);
+                                gpui_kit::component::notification::Notification::warning(msg)
+                            }
                         };
                         window.push_notification(notification, cx);
                     });
@@ -681,13 +735,15 @@ impl Render for Shell {
                                     .text_color(cx.theme().muted_foreground),
                             )
                             .child(
-                                Label::new(
-                                    if is_login && !uname.is_empty() {
-                                        uname.clone()
+                                Label::new(if is_login {
+                                    if uname.is_empty() {
+                                        c.tr("MainWindow", "Logged in").to_owned()
                                     } else {
-                                        c.tr("LoginDialog", "Log In").to_owned()
-                                    },
-                                )
+                                        uname.clone()
+                                    }
+                                } else {
+                                    c.tr("LoginDialog", "Log In").to_owned()
+                                })
                                 .text_size(px(10.))
                                 .text_center()
                                 .w(px(52.))
@@ -824,6 +880,14 @@ mod tests {
                 "Click the avatar to log in for full functionality.",
             ),
             ("LoginDialog", "Log In"),
+            (
+                "ProfileCard",
+                "Local login cleared (server logout failed: {error})",
+            ),
+            (
+                "ERROR_MESSAGES",
+                "Your account login status has expired. Please log in again.",
+            ),
             ("LoginDialog", "Enter phone number"),
             ("LoginDialog", "Enter verification code"),
             (

@@ -45,7 +45,7 @@ pub struct AuthState {
     pub uuid: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub b_lsid: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_i64_lenient")]
     pub b_nut: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub buvid_fp: String,
@@ -104,6 +104,17 @@ impl AuthState {
         root["Cookie"] = serde_json::to_value(self).expect("AuthState serializes");
         let text = serde_json::to_string_pretty(&root)?;
         std::fs::write(path, text)
+    }
+
+    /// Clear all login-scoped fields while preserving anonymous visitor
+    /// cookies (`buvid3`/`buvid4`/`uuid`/`bili_ticket`/etc.).
+    pub fn clear_login(&mut self) {
+        self.is_login = false;
+        self.bili_jct.clear();
+        self.dede_user_id.clear();
+        self.dede_user_id_ck_md5.clear();
+        self.sessdata.clear();
+        self.uname.clear();
     }
 }
 
@@ -337,14 +348,9 @@ impl Session<'_> {
         self.state.is_login = true;
     }
 
-    /// Logout success path: clear login fields.
+    /// Clear login fields (preserving anonymous visitor state).
     pub fn clear_login(&mut self) {
-        self.state.is_login = false;
-        self.state.bili_jct.clear();
-        self.state.dede_user_id.clear();
-        self.state.dede_user_id_ck_md5.clear();
-        self.state.sessdata.clear();
-        self.state.uname.clear();
+        self.state.clear_login();
     }
 }
 
@@ -427,4 +433,18 @@ fn make_rng(seed: u64) -> rand::rngs::StdRng {
 /// inside a user data dir.
 pub fn config_path(user_data_dir: &Path) -> PathBuf {
     user_data_dir.join("config.json")
+}
+
+/// Accept integer or stringified/empty `b_nut` (config `defaults.json`
+/// stores `""`, whereas live provisioning writes an epoch integer).
+fn deserialize_i64_lenient<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Number(n) => n.as_i64().unwrap_or(0),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    })
 }

@@ -18,12 +18,12 @@ const NAMED_CONTEXTS: &[(&str, &str)] = &[
 ];
 
 /// Catalog totals pin the `.ts` extraction plus the HAND-ADDED block:
-/// 124 contexts, 1041 live messages, same (context, source) set in both
+/// 124 contexts, 1042 live messages, same (context, source) set in both
 /// zh columns. (Was 125/1053; the About screen removal dropped the
 /// hand-added `AboutDialog` block and the generated `MainWindow/About`.)
 #[test]
 fn catalog_covers_all_contexts_and_sources() {
-    assert_eq!(i18n::catalog_len(), 1041);
+    assert_eq!(i18n::catalog_len(), 1042);
     assert_eq!(i18n::catalog_contexts().len(), 124);
 
     // Both zh columns are built from the same (context, source) table, so

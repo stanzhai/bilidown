@@ -314,6 +314,20 @@ impl HttpClient {
         cookies.push(cookie);
     }
 
+    /// Removes a cookie from both the live jar (`Max-Age=0`) and the
+    /// persisted list. Clears both the domain cookie and any host-only
+    /// copy at `domain`.
+    pub fn clear_cookie(&self, name: &str, domain: &str, path: &str) {
+        let host = domain.trim_start_matches('.');
+        if let Ok(url) = Url::parse(&format!("https://{host}/")) {
+            let domain_header = format!("{name}=; Domain={domain}; Path={path}; Max-Age=0");
+            self.jar.add_cookie_str(&domain_header, &url);
+            let host_header = format!("{name}=; Path={path}; Max-Age=0");
+            self.jar.add_cookie_str(&host_header, &url);
+        }
+        self.cookies.write().retain(|c| c.name != name);
+    }
+
     /// Snapshot of the persisted cookie set (what a restart would replay).
     pub fn persisted_cookie_snapshot(&self) -> Vec<PersistedCookie> {
         self.cookies.read().clone()

@@ -258,7 +258,7 @@ pub fn run() -> anyhow::Result<()> {
                     .await;
             })
             .detach();
-            Shell::boot(&shell, cx);
+            Shell::boot(&shell, window, cx);
         });
     // Python `cleanup()` → `instance_lock.unlock()`: the lock file is gone
     // before this returns, so an immediate relaunch opens a window.

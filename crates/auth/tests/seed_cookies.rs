@@ -83,3 +83,31 @@ fn login_set_present_iff_is_login() {
     assert_eq!(value_of(&jar, "DedeUserID"), Some("42"));
     assert_eq!(value_of(&jar, "DedeUserID__ckMd5"), Some("md5"));
 }
+
+#[test]
+fn clear_cookie_removes_from_jar_and_persisted_snapshot() {
+    let c = client();
+    seed_client_cookies(&c, &fake_state(true));
+    assert!(c
+        .jar_cookie_header("https://api.bilibili.com/")
+        .contains("SESSDATA=sess"));
+    for name in auth::login::LOGIN_COOKIE_KEYS {
+        c.clear_cookie(name, auth::session::BILIBILI_DOMAIN, "/");
+    }
+    let jar = c.persisted_cookie_snapshot();
+    for name in auth::login::LOGIN_COOKIE_KEYS {
+        assert_eq!(
+            value_of(&jar, name),
+            None,
+            "{name} must be cleared from snapshot"
+        );
+    }
+    let header = c.jar_cookie_header("https://api.bilibili.com/");
+    for name in auth::login::LOGIN_COOKIE_KEYS {
+        assert!(
+            !header.contains(name),
+            "{name} must be cleared from jar: {header}"
+        );
+    }
+    assert!(header.contains("buvid3=bu3"), "visitor cookies must remain");
+}

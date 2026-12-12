@@ -3590,6 +3590,12 @@ This software contains no advertisements, trackers, or analytics SDKs of any kin
         r#"注销登录成功"#,
         r#"登出成功"#,
     ),
+    (
+        r#"ProfileCard"#,
+        r#"Local login cleared (server logout failed: {error})"#,
+        r#"已清除本地登录状态（服务端注销登录失败：{error}）"#,
+        r#"已清除本機登入狀態（伺服器登出失敗：{error}）"#,
+    ),
     (r#"ProgressTipWidget"#, r#"Stop"#, r#"停止"#, r#"停止"#),
     (
         r#"ProgressTipWidget"#,

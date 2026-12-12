@@ -205,6 +205,16 @@ impl ConfigStore {
         self.set_item(group, item, value);
     }
 
+    /// 替换整个顶层分组（供 `auth::AuthState` 同步 `Cookie` 分组用，
+    /// 避免窗口关闭等后续 `save()` 用启动快照覆盖最新登录态与 `uname`）。
+    pub fn set_section(&mut self, group: &str, value: Value) {
+        self.inner
+            .state
+            .lock()
+            .values
+            .insert(group.to_owned(), value);
+    }
+
     /// 2.20.0 迁移是否重置了命名规则（界面提示用）。
     pub fn naming_rules_reset(&self) -> bool {
         self.inner.state.lock().naming_rules_reset
